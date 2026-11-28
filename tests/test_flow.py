@@ -22,6 +22,7 @@ class FakeReq(BaseRequest):
         if ep == "getMe": r = {"id": 1, "is_bot": True, "first_name": "B", "username": "b"}
         elif ep == "sendMediaGroup": r = [msg(i) for i in range(len(params["media"]))]
         elif ep in ("answerCallbackQuery", "deleteWebhook"): r = True
+        elif ep == "getChat": r = {"id": int(params["chat_id"]), "type": "channel", "title": "Snow Premium", "accent_color_id": 0, "max_reaction_count": 11}
         else: r = msg(99, text="x")
         return 200, json.dumps({"ok": True, "result": r}).encode()
 
@@ -90,6 +91,7 @@ async def run():
     await feed(cb(f"n:{pid}")); sent()
     await asyncio.sleep(4)
     s = sent(); print("publish:", [(e, c) for e, c, _ in s])
+    assert [(e, c) for e, c, _ in s if e == "sendMediaGroup"] == [("sendMediaGroup", -1002), ("sendMediaGroup", -1001)]
     assert main.db.get(pid)["status"] == "posted"
     # cancel flow
     await feed(text("/new")); await feed(photo(9)); await feed(text("/done")); await feed(text("/skip"))

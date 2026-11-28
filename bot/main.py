@@ -1,8 +1,9 @@
 """Scheduled channel posting bot.
 
 Flow: /new -> ad photos/videos + ad text -> premium videos -> premium caption
--> time -> preview -> confirm. At the time, the ad goes to the Ads channel and
-the ad plus the premium lessons go to the Premium channel (protected).
+-> time -> preview -> confirm. At the time, the premium lessons go to the
+Premium channel (protected), then the ad goes to the Ads channel with a link
+to that premium post.
 """
 
 import html

@@ -5,6 +5,7 @@ os.environ.update(BOT_TOKEN="123:ABC", OWNER_ID="42", ADS_CHANNEL_ID="-1001", PR
 import main, poster
 from db import DB
 from datetime import datetime
+from types import SimpleNamespace
 
 # time parsing
 now = datetime.now(main.TZ)
@@ -19,10 +20,12 @@ class FakeBot:
         self.n += 1
         if self.fail_on and self.n == self.fail_on: raise RuntimeError("boom")
         self.calls.append((name, kw))
-    async def send_media_group(self, **kw): self._rec("album", kw)
-    async def send_photo(self, **kw): self._rec("photo", kw)
-    async def send_video(self, **kw): self._rec("video", kw)
-    async def send_message(self, *a, **kw): self._rec("text", kw)
+        return SimpleNamespace(message_id=100 + self.n)
+    async def send_media_group(self, **kw): return [self._rec("album", kw)]
+    async def send_photo(self, **kw): return self._rec("photo", kw)
+    async def send_video(self, **kw): return self._rec("video", kw)
+    async def send_message(self, *a, **kw): return self._rec("text", kw)
+    async def get_chat(self, chat_id): return SimpleNamespace(id=-1002233, username=None)
 
 _real = asyncio.sleep
 async def _fast(s): await _real(0)
@@ -38,17 +41,28 @@ for name, kw in bot.calls:
     m = kw.get("media")
     print(name, kw["chat_id"], "items=", len(m) if m else 1, "protect=", kw.get("protect_content"),
           "caption=", (m[0].caption if m else kw.get("caption")))
-assert [c[0] for c in bot.calls] == ["album","album","album","album"]
-assert [len(c[1]["media"]) for c in bot.calls] == [5,5,10,2]
+assert [(c[1]["chat_id"], len(c[1]["media"])) for c in bot.calls] == [("@prem",10),("@prem",2),(-1001,5)]
+assert bot.calls[0][1]["protect_content"] and not bot.calls[2][1]["protect_content"]
+ad_cap = bot.calls[2][1]["media"][0].caption
+print("ad caption:", repr(ad_cap))
+assert ad_cap == "Buy now\n\n👉 Premium: https://t.me/c/2233/101"
 
-# resume after failure: fail on 3rd call (first premium lessons album)
+# resume after failure: fail on 3rd call (the ad, after premium went out)
 d2 = DB(tempfile.mktemp()); pid = d2.add(0, dict(data))
 try: asyncio.run(poster.publish(FakeBot(fail_on=3), d2, d2.get(pid), -1001, "@prem"))
 except RuntimeError: pass
 print("progress after failure:", d2.get(pid)["data"]["progress"])
 bot = FakeBot(); asyncio.run(poster.publish(bot, d2, d2.get(pid), -1001, "@prem"))
 print("retry sent:", [(c[0], c[1]["chat_id"], len(c[1]["media"])) for c in bot.calls])
-assert len(bot.calls) == 2
+assert len(bot.calls) == 1 and bot.calls[0][1]["chat_id"] == -1001
+assert "t.me/c/2233/101" in bot.calls[0][1]["media"][0].caption
+
+# no premium -> ad only, no link
+bot = FakeBot(); d4 = DB(tempfile.mktemp())
+nd = dict(data, premium_media=[], premium_text=None); pid = d4.add(0, nd)
+asyncio.run(poster.publish(bot, d4, d4.get(pid), -1001, "@prem"))
+assert len(bot.calls) == 1 and bot.calls[0][1]["media"][0].caption == "Buy now"
+assert poster.post_link(SimpleNamespace(id=-100555, username="snowprem"), 7) == "https://t.me/snowprem/7"
 
 # long caption -> separate message; single item -> send_video
 bot = FakeBot(); asyncio.run(poster.send_block(bot, 1, media(1), "x"*1100, None, True))

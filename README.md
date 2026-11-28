@@ -2,8 +2,8 @@
 
 A Telegram bot that you send photos, videos and text to. At the time you choose, it posts:
 
-- **Ads channel:** the ad album (photos/videos + ad text).
-- **Premium channel:** the same ad album, then the premium lesson videos in albums of 10 (12 videos become 10 + 2). Everything in Premium is protected, so it can't be forwarded or saved.
+- **Premium channel:** the premium lesson videos in albums of 10 (12 videos become 10 + 2). Everything in Premium is protected, so it can't be forwarded or saved.
+- **Ads channel:** the ad album (photos/videos + ad text), with a link to that premium post added at the end of the text.
 
 Only you can use it. The bot stores only Telegram file IDs, texts and times in a small SQLite file. Telegram keeps the actual files.
 
@@ -42,6 +42,8 @@ Keep `.env` private. Never paste the token in a chat.
 6. The bot shows you a preview of both channels. Tap **✅ Schedule**.
 
 Bold, italic and links in your text are kept. A caption can be at most 1024 characters. If your text is longer, the bot posts it as a separate message right after the album.
+
+The premium link line starts with `👉 Premium:`. To change that wording, set `PREMIUM_LINK_TEXT` in `.env`. For a private Premium channel, the link only opens for people who are members.
 
 ## Managing posts
 

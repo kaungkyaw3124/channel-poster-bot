@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 
 from telegram import InputMediaPhoto, InputMediaVideo, MessageEntity
 from telegram.error import RetryAfter, TimedOut, NetworkError
@@ -10,6 +11,7 @@ log = logging.getLogger(__name__)
 
 ALBUM_MAX = 10
 CAPTION_MAX = 1024
+LINK_LABEL = os.environ.get("PREMIUM_LINK_TEXT", "👉 Premium:")
 
 
 def tg_len(text: str) -> int:
@@ -54,6 +56,7 @@ async def send_block(bot, chat_id, media, text=None, entities=None, protect=Fals
       follows as its own message.
     """
     ents = _entities(bot, entities)
+    first_id = None
     caption_fits = bool(text) and tg_len(text) <= CAPTION_MAX
     groups = chunks(media) if media else []
 
@@ -64,7 +67,7 @@ async def send_block(bot, chat_id, media, text=None, entities=None, protect=Fals
             item = group[0]
             send = bot.send_photo if item["type"] == "photo" else bot.send_video
             key = "photo" if item["type"] == "photo" else "video"
-            await _call(
+            sent = await _call(
                 send, chat_id=chat_id, **{key: item["file_id"]},
                 caption=cap, caption_entities=cap_ents, protect_content=protect,
             )
@@ -76,48 +79,76 @@ async def send_block(bot, chat_id, media, text=None, entities=None, protect=Fals
                     album.append(cls(item["file_id"], caption=cap, caption_entities=cap_ents))
                 else:
                     album.append(cls(item["file_id"]))
-            await _call(bot.send_media_group, chat_id=chat_id, media=album, protect_content=protect)
+            sent = await _call(bot.send_media_group, chat_id=chat_id, media=album, protect_content=protect)
+            sent = sent[0]
+        if first_id is None:
+            first_id = sent.message_id
         await asyncio.sleep(1)  # be gentle with channel flood limits
 
     if text and not caption_fits:
-        await _call(
+        sent = await _call(
             bot.send_message, chat_id=chat_id, text=text, entities=ents, protect_content=protect
         )
+        if first_id is None:
+            first_id = sent.message_id
+    return first_id
 
 
-def build_steps(data, ads_channel, premium_channel):
-    """The ordered list of sends for one post. Each has a stable key for resume."""
-    steps = [
-        ("ads:ad", ads_channel, data["ad_media"], data.get("ad_text"), data.get("ad_entities"), False),
-        ("premium:ad", premium_channel, data["ad_media"], data.get("ad_text"), data.get("ad_entities"), True),
-    ]
-    if data.get("premium_media") or data.get("premium_text"):
-        steps.append(
-            ("premium:lessons", premium_channel, data.get("premium_media", []),
-             data.get("premium_text"), data.get("premium_entities"), True)
-        )
-    return steps
+def post_link(chat, message_id):
+    """Public channel -> t.me/name/123. Private -> t.me/c/<id>/123 (members only)."""
+    if chat.username:
+        return f"https://t.me/{chat.username}/{message_id}"
+    internal = str(chat.id).removeprefix("-100")
+    return f"https://t.me/c/{internal}/{message_id}"
+
+
+def with_link(text, link):
+    """Ad text + the premium link at the end. Existing formatting is untouched."""
+    line = f"{LINK_LABEL} {link}"
+    return f"{text}\n\n{line}" if text else line
+
+
+def has_premium(data):
+    return bool(data.get("premium_media") or data.get("premium_text"))
 
 
 async def publish(bot, db, post, ads_channel, premium_channel):
-    """Run every step not yet done. Progress is saved after each step,
-    so a retry after a failure never posts the same part twice."""
+    """1) Premium content to the Premium channel (protected).
+    2) Ad to the Ads channel, with a link to that premium post.
+
+    Progress is saved after each step, so a retry after a failure never
+    posts the same part twice."""
     data = post["data"]
     done = set(data.get("progress", []))
-    for key, chat, media, text, ents, protect in build_steps(data, ads_channel, premium_channel):
-        if key in done:
-            continue
-        await send_block(bot, chat, media, text, ents, protect)
+
+    def mark(key):
         done.add(key)
         data["progress"] = sorted(done)
         db.update(post["id"], data=data)
 
+    if has_premium(data) and "premium" not in done:
+        first_id = await send_block(bot, premium_channel, data.get("premium_media", []),
+                                    data.get("premium_text"), data.get("premium_entities"), True)
+        chat = await _call(bot.get_chat, premium_channel)
+        data["premium_link"] = post_link(chat, first_id)
+        mark("premium")
+
+    if "ads" not in done:
+        text = data.get("ad_text")
+        if data.get("premium_link"):
+            text = with_link(text, data["premium_link"])
+        await send_block(bot, ads_channel, data["ad_media"], text, data.get("ad_entities"), False)
+        mark("ads")
+
 
 async def preview(bot, chat_id, data):
     """Show the owner exactly what each channel will get."""
-    await bot.send_message(chat_id, "👀 Preview: Ads channel")
-    await send_block(bot, chat_id, data["ad_media"], data.get("ad_text"), data.get("ad_entities"))
-    if data.get("premium_media") or data.get("premium_text"):
-        await bot.send_message(chat_id, "👀 Preview: Premium channel (after the ad above, protected)")
+    if has_premium(data):
+        await bot.send_message(chat_id, "👀 Preview: Premium channel (protected)")
         await send_block(bot, chat_id, data.get("premium_media", []),
                          data.get("premium_text"), data.get("premium_entities"))
+    await bot.send_message(chat_id, "👀 Preview: Ads channel")
+    text = data.get("ad_text")
+    if has_premium(data):
+        text = with_link(text, "(link to the premium post goes here)")
+    await send_block(bot, chat_id, data["ad_media"], text, data.get("ad_entities"))
