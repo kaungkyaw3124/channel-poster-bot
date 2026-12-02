@@ -12,6 +12,7 @@ log = logging.getLogger(__name__)
 ALBUM_MAX = 10
 CAPTION_MAX = 1024
 LINK_LABEL = os.environ.get("PREMIUM_LINK_TEXT", "👉 Premium:")
+CODE_LABEL = os.environ.get("CODE_LABEL", "Code")
 
 
 def tg_len(text: str) -> int:
@@ -108,6 +109,23 @@ def with_link(text, link):
     return f"{text}\n\n{line}" if text else line
 
 
+def with_code(text, code):
+    """Add the post code (e.g. 'Code 101') at the end, keeping formatting intact."""
+    if not code:
+        return text
+    line = f"{CODE_LABEL} {code}"
+    return f"{text}\n\n{line}" if text else line
+
+
+def ad_caption(data, link=None):
+    text = with_code(data.get("ad_text"), data.get("code"))
+    return with_link(text, link) if link else text
+
+
+def premium_caption(data):
+    return with_code(data.get("premium_text"), data.get("code"))
+
+
 def has_premium(data):
     return bool(data.get("premium_media") or data.get("premium_text"))
 
@@ -128,15 +146,13 @@ async def publish(bot, db, post, ads_channel, premium_channel):
 
     if has_premium(data) and "premium" not in done:
         first_id = await send_block(bot, premium_channel, data.get("premium_media", []),
-                                    data.get("premium_text"), data.get("premium_entities"), True)
+                                    premium_caption(data), data.get("premium_entities"), True)
         chat = await _call(bot.get_chat, premium_channel)
         data["premium_link"] = post_link(chat, first_id)
         mark("premium")
 
     if "ads" not in done:
-        text = data.get("ad_text")
-        if data.get("premium_link"):
-            text = with_link(text, data["premium_link"])
+        text = ad_caption(data, data.get("premium_link"))
         await send_block(bot, ads_channel, data["ad_media"], text, data.get("ad_entities"), False)
         mark("ads")
 
@@ -146,9 +162,7 @@ async def preview(bot, chat_id, data):
     if has_premium(data):
         await bot.send_message(chat_id, "👀 Preview: Premium channel (protected)")
         await send_block(bot, chat_id, data.get("premium_media", []),
-                         data.get("premium_text"), data.get("premium_entities"))
+                         premium_caption(data), data.get("premium_entities"))
     await bot.send_message(chat_id, "👀 Preview: Ads channel")
-    text = data.get("ad_text")
-    if has_premium(data):
-        text = with_link(text, "(link to the premium post goes here)")
+    text = ad_caption(data, "(link to the premium post goes here)" if has_premium(data) else None)
     await send_block(bot, chat_id, data["ad_media"], text, data.get("ad_entities"))

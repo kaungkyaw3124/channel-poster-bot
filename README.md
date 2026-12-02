@@ -29,17 +29,18 @@ Keep `.env` private. Never paste the token in a chat.
 
 ## Making a post
 
-1. `/new`
-2. Send the ad photos and videos (up to 10, you can send them as one album). Then send the ad text, or `/done` if there's no text.
-3. Send the premium lesson videos (any number). Then `/done`. Use `/skip` if this post has none.
-4. Send a caption for the lessons, or `/skip`.
-5. Send the time, in Myanmar time:
+1. Send `/new`. The bot gives the post a code, like **Code 101**. The next post gets 102, and so on. To pick the code yourself, send `/new 205`.
+2. Send all the free photos/videos at once (up to 10). You can add text. The bot replies **✅ Free post done** by itself when they've all arrived.
+3. Send all the premium videos at once. The bot replies **✅ Premium done**. Send `/skip` if there's no premium this time.
+4. Send the time, in Myanmar time:
    - `2026-11-30 19:00`
    - `19:00` (the next 19:00)
    - `tomorrow 8:30`, `7:15 pm`
    - `+2h`, `+30m`
    - `now`
-6. The bot shows you a preview of both channels. Tap **✅ Schedule**.
+5. The bot shows you a preview of both channels. Tap **✅ Schedule**.
+
+The code goes at the end of the free post's text and in the premium album's caption. If a big upload is slow and the bot says ✅ too early, send `/done` yourself next time, or raise `BATCH_WAIT_SECONDS` in `.env`.
 
 Bold, italic and links in your text are kept. A caption can be at most 1024 characters. If your text is longer, the bot posts it as a separate message right after the album.
 
@@ -51,7 +52,7 @@ The premium link line starts with `👉 Premium:`. To change that wording, set `
 
 - 👀 Preview it again
 - 🚀 Post now
-- 🕒 Change the time, ✏️ the ad text or premium caption
+- 🕒 Change the time, ✏️ the ad text or premium caption, or 🔢 the code
 - 🖼 Replace the ad media or 🎓 the premium videos
 - 🗑 Cancel it
 
