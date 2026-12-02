@@ -94,8 +94,9 @@ async def run():
     await feed(text("+1m")); print("edit saved:", sent()[-1][2].splitlines()[0])
     # edit premium videos
     await feed(cb(f"e:{pid}:premium_media")); sent()
-    for i in range(3): await feed(video(50 + i))
-    await feed(text("/done")); sent()
+    for i in range(3): await feed(video(50 + i, g="E"))
+    await asyncio.sleep(1.6)  # saves by itself, no /done
+    assert "Saved post" in sent()[-1][2]
     assert len(main.db.get(pid)["data"]["premium_media"]) == 3
     # post now and let scheduler run
     await feed(cb(f"n:{pid}")); calls.clear()

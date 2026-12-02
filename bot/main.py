@@ -371,38 +371,31 @@ async def batch_skip(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return None
 
 
-# --- replacing media from /list (edit mode, ends with /done) ---
+# --- replacing media from /list: saves by itself shortly after the album arrives ---
 
-def _schedule_ack(context, chat_id, key):
-    name = f"ack:{chat_id}"
+def _schedule_save(context, chat_id):
+    name = f"editsave:{chat_id}"
     for j in context.job_queue.get_jobs_by_name(name):
         j.schedule_removal()
-    context.job_queue.run_once(_ack, 1.5, chat_id=chat_id, user_id=chat_id, name=name, data=key)
+    context.job_queue.run_once(_auto_save, BATCH_WAIT, chat_id=chat_id, user_id=chat_id, name=name)
 
 
-async def _ack(context: ContextTypes.DEFAULT_TYPE):
-    d = context.user_data.get("draft")
-    if not d:
-        return
-    over = d.pop("_over", 0)
-    if context.job.data == "ad_media":
-        text = f"Got {count_media(d['ad_media'])}. Send more, or /done to save."
-    else:
-        n = len(d["premium_media"])
-        text = f"Got {n} premium video{'s' if n != 1 else ''}. Send more, or /done to save."
-    if over:
-        text += f"\n⚠️ {over} item(s) were over the limit and were skipped."
-    await context.bot.send_message(context.job.chat_id, text)
+async def _auto_save(context: ContextTypes.DEFAULT_TYPE):
+    if context.user_data.get("edit") and context.user_data.get("draft"):
+        await _store_edit(context, context.job.chat_id)
 
 
 def collect(key, limit):
     async def handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        d = context.user_data["draft"]
+        d = context.user_data.get("draft")
+        if not d or not context.user_data.get("edit"):
+            await update.message.reply_text("That edit is already saved. Use /new for a new post or /list to edit one.")
+            return END
         if len(d[key]) >= limit:
             d["_over"] = d.get("_over", 0) + 1
         else:
             d[key].append(media_of(update.message))
-        _schedule_ack(context, update.message.chat_id, key)
+        _schedule_save(context, update.message.chat_id)
         return None
     return handler
 
@@ -412,12 +405,18 @@ async def as_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def text_in_edit_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Send photos/videos, then /done to save.")
+    if not context.user_data.get("edit"):
+        return END
+    await update.message.reply_text("Send the photos/videos as one album. I'll save them by myself.")
     return None
 
 
 async def edit_media_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    d = context.user_data["draft"]
+    d = context.user_data.get("draft")
+    if not d or not context.user_data.get("edit"):
+        return END
+    for j in context.job_queue.get_jobs_by_name(f"editsave:{update.message.chat_id}"):
+        j.schedule_removal()
     if context.user_data["edit"]["field"] == "ad_media" and not d["ad_media"]:
         await update.message.reply_text("Send at least one photo or video for the free post.")
         return None
@@ -505,8 +504,8 @@ async def confirm_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
 EDIT_PROMPTS = {
     "time": (TIME, TIME_HELP),
     "ad_text": (AD_TEXT, "Send the new ad text, or /skip to remove it."),
-    "ad_media": (AD_MEDIA, "Send the new ad photos/videos (up to 10). They replace the old ones. Then /done."),
-    "premium_media": (PREM_MEDIA, "Send the new premium videos. They replace the old ones. Then /done (or /skip for none)."),
+    "ad_media": (AD_MEDIA, "Send the new free photos/videos as one album (up to 10). They replace the old ones."),
+    "premium_media": (PREM_MEDIA, "Send the new premium videos as one album. They replace the old ones. /skip for none."),
     "premium_text": (PREM_TEXT, "Send the new premium caption, or /skip to remove it."),
     "code": (CODE, "Send the new code, for example 205."),
 }
@@ -534,17 +533,23 @@ async def edit_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def save_edit(update, context):
+    await _store_edit(context, update.effective_chat.id)
+    return END
+
+
+async def _store_edit(context, chat_id):
     e = context.user_data.pop("edit")
     d = context.user_data.pop("draft")
-    d.pop("_over", None)
+    over = d.pop("_over", 0)
     post_at = context.user_data.pop("post_at")
     extra = {"status": "scheduled", "error": None} if e["field"] == "time" else {}
     db.update(e["id"], data=d, post_at=post_at, **extra)
     post = db.get(e["id"])
-    await update.effective_message.reply_html(
-        f"💾 Saved post #{e['id']}.\n\n" + view_text(post), reply_markup=view_kb(post)
+    warn = f"⚠️ {over} item(s) were over the limit and were skipped.\n" if over else ""
+    await context.bot.send_message(
+        chat_id, f"💾 Saved post #{e['id']}.\n{warn}\n" + view_text(post),
+        parse_mode=ParseMode.HTML, reply_markup=view_kb(post),
     )
-    return END
 
 
 async def skip_premium(update: Update, context: ContextTypes.DEFAULT_TYPE):
