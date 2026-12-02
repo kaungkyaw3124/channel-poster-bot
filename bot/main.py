@@ -51,7 +51,9 @@ PREMIUM_CHANNEL = _chat(os.environ.get("PREMIUM_CHANNEL_ID", ""))
 TZ = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Yangon"))
 DB_PATH = os.environ.get("DB_PATH", "/data/posts.db")
 CHECK_EVERY = int(os.environ.get("CHECK_EVERY_SECONDS", "20"))
-PREMIUM_MAX = 50  # safety cap per post
+PREMIUM_MAX = 20  # two albums of 10
+# After a full album of 10 premium videos, wait this long for a second album.
+FULL_ALBUM_WAIT = float(os.environ.get("FULL_ALBUM_WAIT_SECONDS", "60"))
 CODE_START = int(os.environ.get("CODE_START", "101"))
 # One album = one batch. Telegram delivers an album as separate messages a few
 # milliseconds apart, so we wait just long enough to catch them all.
@@ -271,7 +273,36 @@ def _restart_timer(context, chat_id, wait=None):
 
 
 async def _batch_timer(context: ContextTypes.DEFAULT_TYPE):
-    await _advance(context, context.job.chat_id)
+    chat_id = context.job.chat_id
+    ud = context.user_data
+    d = ud.get("draft")
+    # A full premium album of 10 probably has a second album coming (Telegram
+    # caps albums at 10). Wait for it, with a button to finish early.
+    if (
+        d and not context.job.data and ud.get("phase") == "premium"
+        and len(d["premium_media"]) == poster.ALBUM_MAX and not d.get("_asked")
+    ):
+        d["_asked"] = True
+        kb = Kb([[Btn("✅ That's all", callback_data="b:done")]])
+        await context.bot.send_message(
+            chat_id, "Got 10 premium videos. Send the second album now, or tap ✅ That's all.",
+            reply_markup=kb,
+        )
+        context.job_queue.run_once(
+            _batch_timer, FULL_ALBUM_WAIT, chat_id=chat_id, user_id=chat_id,
+            name=_timer_name(chat_id), data="final",
+        )
+        return
+    await _advance(context, chat_id)
+
+
+async def batch_done_button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    q = update.callback_query
+    await q.answer()
+    await q.edit_message_reply_markup(None)
+    _cancel_timer(context, q.message.chat_id)
+    await _advance(context, q.message.chat_id)
+    return None
 
 
 async def _advance(context, chat_id):
@@ -281,6 +312,7 @@ async def _advance(context, chat_id):
     if not d or ud.get("edit"):
         return
     over = d.pop("_over", 0)
+    d.pop("_asked", None)
     warn = f"\n⚠️ {over} item(s) were over the limit and were skipped." if over else ""
     code = html.escape(f"{poster.CODE_LABEL} {d.get('code')}")
     phase = ud.get("phase")
@@ -325,7 +357,9 @@ async def batch_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if msg.caption and not d.get(text_key):
         d[text_key] = msg.caption
         d[text_key.replace("text", "entities")] = ents(msg.caption_entities)
-    _restart_timer(context, msg.chat_id)
+    # 20 premium videos is the maximum: no need to wait for anything else.
+    full = key == "premium_media" and len(d[key]) >= PREMIUM_MAX
+    _restart_timer(context, msg.chat_id, BATCH_WAIT if full else None)
     return None
 
 
@@ -690,6 +724,7 @@ def build_app(builder=None) -> Application:
                 MessageHandler(text, batch_text),
                 CommandHandler("done", batch_done),
                 CommandHandler("skip", batch_skip),
+                CallbackQueryHandler(batch_done_button, pattern=r"^b:done$"),
             ],
             AD_MEDIA: [
                 MessageHandler(media, collect("ad_media", poster.ALBUM_MAX)),
