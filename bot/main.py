@@ -55,7 +55,7 @@ PREMIUM_MAX = 50  # safety cap per post
 CODE_START = int(os.environ.get("CODE_START", "101"))
 # One album = one batch. Telegram delivers an album as separate messages a few
 # milliseconds apart, so we wait just long enough to catch them all.
-BATCH_WAIT = float(os.environ.get("BATCH_WAIT_SECONDS", "1"))
+BATCH_WAIT = float(os.environ.get("BATCH_WAIT_SECONDS", "2"))
 
 db = DB(DB_PATH)
 
@@ -325,8 +325,7 @@ async def batch_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if msg.caption and not d.get(text_key):
         d[text_key] = msg.caption
         d[text_key.replace("text", "entities")] = ents(msg.caption_entities)
-    # A single photo/video (not an album) is the whole batch: move on right away.
-    _restart_timer(context, msg.chat_id, None if msg.media_group_id else 0)
+    _restart_timer(context, msg.chat_id)
     return None
 
 

@@ -108,7 +108,7 @@ async def run():
     # next post gets 102; /new 205 sets the code; /skip premium; free text caption kept
     await feed(text("/new")); assert "Code 102" in sent()[-1][2]
     await feed(text("/new 205")); assert "Code 205" in sent()[-1][2]
-    await feed(photo(9, cap="Promo text")); await asyncio.sleep(0.3)  # single item: no waiting
+    await feed(photo(9, cap="Promo text")); await asyncio.sleep(1.6)
     assert "Free post done" in sent()[-1][2]
     await feed(text("/skip")); assert "No premium" in sent()[-1][2]
     await feed(text("now")); await feed(cb("c:ok")); sent()

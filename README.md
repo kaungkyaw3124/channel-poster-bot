@@ -30,7 +30,7 @@ Keep `.env` private. Never paste the token in a chat.
 ## Making a post
 
 1. Send `/new`. The bot gives the post a code, like **Code 101**. The next post gets 102, and so on. To pick the code yourself, send `/new 205`.
-2. Send the free photos/videos as one album (up to 10). Put the text in the album's caption. The bot replies **✅ Free post done** right away.
+2. Send the free photos/videos as one album (up to 10). Put the text in the album's caption. The bot replies **✅ Free post done** about 2 seconds later.
 3. Send the premium videos as one album. The bot replies **✅ Premium done**. Send `/skip` if there's no premium this time.
 4. Send the time, in Myanmar time:
    - `2026-11-30 19:00`
@@ -40,7 +40,7 @@ Keep `.env` private. Never paste the token in a chat.
    - `now`
 5. The bot shows you a preview of both channels. Tap **✅ Schedule**.
 
-The code goes at the end of the free post's text and in the premium album's caption. You never need to type `/done`. Send each step as one album (or one single video), and the bot replies ✅ right after it arrives.
+The code goes at the end of the free post's text and in the premium album's caption. You never need to type `/done`. Send each step as one album (or one single video), and the bot replies ✅ about 2 seconds after it arrives.
 
 Bold, italic and links in your text are kept. A caption can be at most 1024 characters. If your text is longer, the bot posts it as a separate message right after the album.
 
