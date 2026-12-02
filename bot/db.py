@@ -71,6 +71,15 @@ class DB:
             ).fetchall()
         return [self._row(r) for r in rows]
 
+    def next_code(self, start: int) -> int:
+        """One more than the highest numeric code used so far (cancelled posts ignored)."""
+        with self.lock:
+            r = self.conn.execute(
+                "SELECT MAX(CAST(json_extract(data, '$.code') AS INTEGER)) FROM posts "
+                "WHERE status != 'cancelled' AND json_extract(data, '$.code') GLOB '[0-9]*'"
+            ).fetchone()[0]
+        return max(start, (r or 0) + 1)
+
     def claim_due(self, now: int):
         """Return due posts and mark them as 'posting' so they run once."""
         with self.lock, self.conn:

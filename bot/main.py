@@ -52,10 +52,14 @@ TZ = ZoneInfo(os.environ.get("TIMEZONE", "Asia/Yangon"))
 DB_PATH = os.environ.get("DB_PATH", "/data/posts.db")
 CHECK_EVERY = int(os.environ.get("CHECK_EVERY_SECONDS", "20"))
 PREMIUM_MAX = 50  # safety cap per post
+CODE_START = int(os.environ.get("CODE_START", "101"))
+# One album = one batch. Telegram delivers an album as separate messages a few
+# milliseconds apart, so we wait just long enough to catch them all.
+BATCH_WAIT = float(os.environ.get("BATCH_WAIT_SECONDS", "2"))
 
 db = DB(DB_PATH)
 
-AD_MEDIA, AD_TEXT, PREM_MEDIA, PREM_TEXT, TIME, CONFIRM = range(6)
+AD_MEDIA, AD_TEXT, PREM_MEDIA, PREM_TEXT, TIME, CONFIRM, COLLECT, CODE = range(8)
 END = ConversationHandler.END
 
 
@@ -144,6 +148,8 @@ def parse_time(s: str):
 
 def summary_html(data, post_at=None) -> str:
     lines = []
+    if data.get("code"):
+        lines.append(f"🔢 {html.escape(poster.CODE_LABEL)} <b>{html.escape(str(data['code']))}</b>")
     if post_at:
         lines.append(f"🕒 <b>{fmt_time(post_at)}</b> (Myanmar time)")
     lines.append(f"📣 Ad: {count_media(data['ad_media'])} · text: {html.escape(short(data.get('ad_text')))}")
@@ -189,7 +195,7 @@ async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 HELP = (
     "<b>Channel posting bot</b>\n\n"
-    "/new – create a scheduled post\n"
+    "/new – create a scheduled post (/new 205 to pick the code)\n"
     "/list – see, edit or cancel queued posts\n"
     "/check – check the bot can post in both channels\n"
     "/cancel – stop what you're doing\n\n"
@@ -233,55 +239,163 @@ async def cmd_new(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ADS_CHANNEL or not PREMIUM_CHANNEL:
         await update.message.reply_text("Set ADS_CHANNEL_ID and PREMIUM_CHANNEL_ID in .env first. Forward a channel message to me to get its ID.")
         return END
-    context.user_data["draft"] = new_draft()
-    context.user_data["edit"] = None
+    code = " ".join(context.args).strip()[:20] if context.args else str(db.next_code(CODE_START))
+    d = new_draft()
+    d["code"] = code
+    context.user_data.update(draft=d, edit=None, phase="ad")
     await update.message.reply_html(
-        "<b>Step 1/4 · Ad</b>\nSend the ad photos and videos (up to 10).\n"
-        "Then send the ad text. If there's no text, send /done."
+        f"📦 <b>New post · {html.escape(poster.CODE_LABEL)} {html.escape(code)}</b>\n\n"
+        "<b>1. Free post</b>\nSend all the free photos/videos now (up to 10). "
+        "You can add text too. I'll reply ✅ when I have them.\n\n"
+        "<i>Want a different code? Send /new 205</i>"
     )
-    return AD_MEDIA
+    return COLLECT
 
 
-def _schedule_ack(context, chat_id, key):
-    name = f"ack:{chat_id}"
+# --- fast batch flow: the bot says "done" by itself when a batch stops arriving ---
+
+def _timer_name(chat_id):
+    return f"batch:{chat_id}"
+
+
+def _cancel_timer(context, chat_id):
+    for j in context.job_queue.get_jobs_by_name(_timer_name(chat_id)):
+        j.schedule_removal()
+
+
+def _restart_timer(context, chat_id, wait=None):
+    _cancel_timer(context, chat_id)
+    context.job_queue.run_once(
+        _batch_timer, BATCH_WAIT if wait is None else wait, chat_id=chat_id, user_id=chat_id, name=_timer_name(chat_id)
+    )
+
+
+async def _batch_timer(context: ContextTypes.DEFAULT_TYPE):
+    await _advance(context, context.job.chat_id)
+
+
+async def _advance(context, chat_id):
+    """Close the current batch and move to the next step."""
+    ud = context.user_data
+    d = ud.get("draft")
+    if not d or ud.get("edit"):
+        return
+    over = d.pop("_over", 0)
+    warn = f"\n⚠️ {over} item(s) were over the limit and were skipped." if over else ""
+    code = html.escape(f"{poster.CODE_LABEL} {d.get('code')}")
+    phase = ud.get("phase")
+    if phase == "ad":
+        if not d["ad_media"]:
+            return
+        ud["phase"] = "premium"
+        text = (
+            f"✅ <b>Free post done:</b> {count_media(d['ad_media'])} · {code}{warn}\n\n"
+            "<b>2. Premium</b>\nSend all the premium videos now. I'll reply ✅ when I have them.\n"
+            "/skip if there's no premium this time."
+        )
+    elif phase == "premium":
+        ud["phase"] = "time"
+        n = len(d["premium_media"])
+        albums = (n + 9) // 10
+        text = (
+            f"✅ <b>Premium done:</b> {n} video{'s' if n != 1 else ''} "
+            f"({albums} album{'s' if albums != 1 else ''}) · {code}{warn}\n\n<b>3. Time</b>\n" + TIME_HELP
+        )
+    else:
+        return
+    await context.bot.send_message(chat_id, text, parse_mode=ParseMode.HTML)
+
+
+async def batch_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    ud = context.user_data
+    d = ud["draft"]
+    msg = update.message
+    phase = ud.get("phase")
+    if phase == "time":
+        await msg.reply_text("I already have both batches. Send the time, or /new to start over.")
+        return None
+    key, limit, text_key = (
+        ("ad_media", poster.ALBUM_MAX, "ad_text") if phase == "ad"
+        else ("premium_media", PREMIUM_MAX, "premium_text")
+    )
+    if len(d[key]) >= limit:
+        d["_over"] = d.get("_over", 0) + 1
+    else:
+        d[key].append(media_of(msg))
+    if msg.caption and not d.get(text_key):
+        d[text_key] = msg.caption
+        d[text_key.replace("text", "entities")] = ents(msg.caption_entities)
+    _restart_timer(context, msg.chat_id)
+    return None
+
+
+async def batch_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    ud = context.user_data
+    d = ud["draft"]
+    phase = ud.get("phase")
+    if phase == "time":
+        return await set_time(update, context)
+    key = "ad" if phase == "ad" else "premium"
+    d[f"{key}_text"], d[f"{key}_entities"] = update.message.text, ents(update.message.entities)
+    if d[f"{key}_media"]:
+        _restart_timer(context, update.message.chat_id)
+    else:
+        await update.message.reply_text("Got the text. Now send the photos/videos.")
+    return None
+
+
+async def batch_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """/done closes the current batch right away instead of waiting."""
+    chat_id = update.message.chat_id
+    _cancel_timer(context, chat_id)
+    phase = context.user_data.get("phase")
+    if phase == "ad" and not context.user_data["draft"]["ad_media"]:
+        await update.message.reply_text("Send at least one photo or video for the free post.")
+    elif phase == "time":
+        await update.message.reply_html(TIME_HELP)
+    else:
+        await _advance(context, chat_id)
+    return None
+
+
+async def batch_skip(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    ud = context.user_data
+    if ud.get("phase") != "premium":
+        await update.message.reply_text("Nothing to skip here.")
+        return None
+    _cancel_timer(context, update.message.chat_id)
+    d = ud["draft"]
+    d["premium_media"], d["premium_text"], d["premium_entities"] = [], None, None
+    ud["phase"] = "time"
+    await update.message.reply_html("No premium this time.\n\n<b>3. Time</b>\n" + TIME_HELP)
+    return None
+
+
+# --- replacing media from /list: saves by itself shortly after the album arrives ---
+
+def _schedule_save(context, chat_id):
+    name = f"editsave:{chat_id}"
     for j in context.job_queue.get_jobs_by_name(name):
         j.schedule_removal()
-    context.job_queue.run_once(_ack, 1.5, chat_id=chat_id, user_id=chat_id, name=name, data=key)
+    context.job_queue.run_once(_auto_save, BATCH_WAIT, chat_id=chat_id, user_id=chat_id, name=name)
 
 
-async def _ack(context: ContextTypes.DEFAULT_TYPE):
-    d = context.user_data.get("draft")
-    if not d:
-        return
-    key = context.job.data
-    editing = context.user_data.get("edit")
-    over = d.pop("_over", 0)
-    if key == "ad_media":
-        nxt = "Send more, or /done to save." if editing else "Send more, then the ad text (or /done)."
-        text = f"Got {count_media(d['ad_media'])} for the ad. {nxt}"
-    else:
-        n = len(d["premium_media"])
-        text = f"Got {n} premium video{'s' if n != 1 else ''} ({(n + 9) // 10} album{'s' if n > 10 else ''}). Send more, or /done."
-    if over:
-        text += f"\n⚠️ {over} item(s) were over the limit and were skipped."
-    await context.bot.send_message(context.job.chat_id, text)
+async def _auto_save(context: ContextTypes.DEFAULT_TYPE):
+    if context.user_data.get("edit") and context.user_data.get("draft"):
+        await _store_edit(context, context.job.chat_id)
 
 
 def collect(key, limit):
     async def handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        msg = update.message
-        d = context.user_data["draft"]
-        item = media_of(msg)
+        d = context.user_data.get("draft")
+        if not d or not context.user_data.get("edit"):
+            await update.message.reply_text("That edit is already saved. Use /new for a new post or /list to edit one.")
+            return END
         if len(d[key]) >= limit:
             d["_over"] = d.get("_over", 0) + 1
         else:
-            d[key].append(item)
-        # A caption typed on the media counts as the text, unless we're editing media only.
-        text_key = "ad_text" if key == "ad_media" else "premium_text"
-        if msg.caption and not d.get(text_key) and not context.user_data.get("edit"):
-            d[text_key] = msg.caption
-            d[text_key.replace("text", "entities")] = ents(msg.caption_entities)
-        _schedule_ack(context, msg.chat_id, key)
+            d[key].append(media_of(update.message))
+        _schedule_save(context, update.message.chat_id)
         return None
     return handler
 
@@ -290,55 +404,23 @@ async def as_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("Please send it as a photo or video, not as a file, so it can go in an album.")
 
 
-async def ad_text_in_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Text sent after the ad media = the ad text."""
-    d = context.user_data["draft"]
-    if context.user_data.get("edit"):
-        await update.message.reply_text("Send photos/videos, then /done to save.")
-        return None
-    if not d["ad_media"]:
-        await update.message.reply_text("Send the ad photos/videos first, then the text.")
-        return None
-    d["ad_text"], d["ad_entities"] = update.message.text, ents(update.message.entities)
-    return await ask_premium(update, context)
-
-
-async def ad_media_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    d = context.user_data["draft"]
-    if not d["ad_media"]:
-        await update.message.reply_text("Send at least one photo or video for the ad.")
-        return None
-    if context.user_data.get("edit"):
-        return await save_edit(update, context)
-    return await ask_premium(update, context)
-
-
-async def ask_premium(update, context):
-    await update.effective_message.reply_html(
-        "<b>Step 2/4 · Premium lessons</b>\nSend the premium videos (I make albums of 10, so 12 videos become 10 + 2).\n"
-        "Send /done when finished, or /skip if there are none."
-    )
-    return PREM_MEDIA
-
-
-async def prem_media_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if context.user_data.get("edit"):
-        return await save_edit(update, context)
-    d = context.user_data["draft"]
-    if d.get("premium_text"):
-        await update.message.reply_html(
-            f"Using the caption you put on a video: <i>{html.escape(short(d['premium_text']))}</i>\n\n" + TIME_HELP
-        )
-        return TIME
-    await update.message.reply_html(
-        "<b>Step 3/4 · Premium caption</b>\nSend text to go with the lessons, or /skip."
-    )
-    return PREM_TEXT
-
-
-async def prem_text_in_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    await update.message.reply_text("Send the premium videos, then /done. You can add the caption next.")
+async def text_in_edit_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not context.user_data.get("edit"):
+        return END
+    await update.message.reply_text("Send the photos/videos as one album. I'll save them by myself.")
     return None
+
+
+async def edit_media_done(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    d = context.user_data.get("draft")
+    if not d or not context.user_data.get("edit"):
+        return END
+    for j in context.job_queue.get_jobs_by_name(f"editsave:{update.message.chat_id}"):
+        j.schedule_removal()
+    if context.user_data["edit"]["field"] == "ad_media" and not d["ad_media"]:
+        await update.message.reply_text("Send at least one photo or video for the free post.")
+        return None
+    return await save_edit(update, context)
 
 
 async def set_ad_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -356,10 +438,12 @@ async def set_prem_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         d["premium_text"] = d["premium_entities"] = None
     else:
         d["premium_text"], d["premium_entities"] = update.message.text, ents(update.message.entities)
-    if context.user_data.get("edit"):
-        return await save_edit(update, context)
-    await update.message.reply_html("<b>Step 4/4 · Time</b>\n" + TIME_HELP)
-    return TIME
+    return await save_edit(update, context)
+
+
+async def set_code(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["draft"]["code"] = update.message.text.strip()[:20]
+    return await save_edit(update, context)
 
 
 async def set_time(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -420,9 +504,10 @@ async def confirm_cb(update: Update, context: ContextTypes.DEFAULT_TYPE):
 EDIT_PROMPTS = {
     "time": (TIME, TIME_HELP),
     "ad_text": (AD_TEXT, "Send the new ad text, or /skip to remove it."),
-    "ad_media": (AD_MEDIA, "Send the new ad photos/videos (up to 10). They replace the old ones. Then /done."),
-    "premium_media": (PREM_MEDIA, "Send the new premium videos. They replace the old ones. Then /done (or /skip for none)."),
+    "ad_media": (AD_MEDIA, "Send the new free photos/videos as one album (up to 10). They replace the old ones."),
+    "premium_media": (PREM_MEDIA, "Send the new premium videos as one album. They replace the old ones. /skip for none."),
     "premium_text": (PREM_TEXT, "Send the new premium caption, or /skip to remove it."),
+    "code": (CODE, "Send the new code, for example 205."),
 }
 
 
@@ -448,26 +533,33 @@ async def edit_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def save_edit(update, context):
+    await _store_edit(context, update.effective_chat.id)
+    return END
+
+
+async def _store_edit(context, chat_id):
     e = context.user_data.pop("edit")
     d = context.user_data.pop("draft")
-    d.pop("_over", None)
+    over = d.pop("_over", 0)
     post_at = context.user_data.pop("post_at")
     extra = {"status": "scheduled", "error": None} if e["field"] == "time" else {}
     db.update(e["id"], data=d, post_at=post_at, **extra)
     post = db.get(e["id"])
-    await update.effective_message.reply_html(
-        f"💾 Saved post #{e['id']}.\n\n" + view_text(post), reply_markup=view_kb(post)
+    warn = f"⚠️ {over} item(s) were over the limit and were skipped.\n" if over else ""
+    await context.bot.send_message(
+        chat_id, f"💾 Saved post #{e['id']}.\n{warn}\n" + view_text(post),
+        parse_mode=ParseMode.HTML, reply_markup=view_kb(post),
     )
-    return END
 
 
 async def skip_premium(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data["draft"]["premium_media"] = []
-    return await prem_media_done(update, context)
+    return await save_edit(update, context)
 
 
 async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    for k in ("draft", "edit", "post_at"):
+    _cancel_timer(context, update.message.chat_id)
+    for k in ("draft", "edit", "post_at", "phase"):
         context.user_data.pop(k, None)
     await update.message.reply_text("Stopped. Nothing was changed.")
     return END
@@ -483,7 +575,9 @@ def list_markup():
     if not posts:
         return "Nothing queued. Send /new to create a post.", None
     rows = [
-        [Btn(f"{STATUS_ICON.get(p['status'], '')} #{p['id']} · {fmt_time(p['post_at'])}",
+        [Btn(f"{STATUS_ICON.get(p['status'], '')} #{p['id']}"
+             + (f" · {poster.CODE_LABEL} {p['data']['code']}" if p["data"].get("code") else "")
+             + f" · {fmt_time(p['post_at'])}",
              callback_data=f"v:{p['id']}")]
         for p in posts
     ]
@@ -509,7 +603,7 @@ def view_kb(post):
          Btn("🔁 Retry now" if post["status"] == "failed" else "🚀 Post now", callback_data=f"n:{pid}")],
         [Btn("🕒 Time", callback_data=f"e:{pid}:time"), Btn("✏️ Ad text", callback_data=f"e:{pid}:ad_text")],
         [Btn("🖼 Ad media", callback_data=f"e:{pid}:ad_media"), Btn("🎓 Premium videos", callback_data=f"e:{pid}:premium_media")],
-        [Btn("✏️ Premium caption", callback_data=f"e:{pid}:premium_text")],
+        [Btn("✏️ Premium caption", callback_data=f"e:{pid}:premium_text"), Btn("🔢 Code", callback_data=f"e:{pid}:code")],
         [Btn("🗑 Cancel post", callback_data=f"x:{pid}"), Btn("⬅️ Back", callback_data="l")],
     ]
     return Kb(rows)
@@ -590,11 +684,18 @@ def build_app(builder=None) -> Application:
             CallbackQueryHandler(edit_entry, pattern=r"^e:\d+:\w+$"),
         ],
         states={
+            COLLECT: [
+                MessageHandler(media, batch_media),
+                MessageHandler(filters.Document.ALL, as_file),
+                MessageHandler(text, batch_text),
+                CommandHandler("done", batch_done),
+                CommandHandler("skip", batch_skip),
+            ],
             AD_MEDIA: [
                 MessageHandler(media, collect("ad_media", poster.ALBUM_MAX)),
                 MessageHandler(filters.Document.ALL, as_file),
-                MessageHandler(text, ad_text_in_media),
-                CommandHandler("done", ad_media_done),
+                MessageHandler(text, text_in_edit_media),
+                CommandHandler("done", edit_media_done),
             ],
             AD_TEXT: [
                 MessageHandler(text, set_ad_text),
@@ -603,14 +704,15 @@ def build_app(builder=None) -> Application:
             PREM_MEDIA: [
                 MessageHandler(media, collect("premium_media", PREMIUM_MAX)),
                 MessageHandler(filters.Document.ALL, as_file),
-                MessageHandler(text, prem_text_in_media),
-                CommandHandler("done", prem_media_done),
+                MessageHandler(text, text_in_edit_media),
+                CommandHandler("done", edit_media_done),
                 CommandHandler("skip", skip_premium),
             ],
             PREM_TEXT: [
                 MessageHandler(text, set_prem_text),
                 CommandHandler("skip", set_prem_text),
             ],
+            CODE: [MessageHandler(text, set_code)],
             TIME: [MessageHandler(text, set_time)],
             CONFIRM: [CallbackQueryHandler(confirm_cb, pattern=r"^c:")],
         },
