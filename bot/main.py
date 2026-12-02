@@ -53,7 +53,9 @@ DB_PATH = os.environ.get("DB_PATH", "/data/posts.db")
 CHECK_EVERY = int(os.environ.get("CHECK_EVERY_SECONDS", "20"))
 PREMIUM_MAX = 50  # safety cap per post
 CODE_START = int(os.environ.get("CODE_START", "101"))
-BATCH_WAIT = float(os.environ.get("BATCH_WAIT_SECONDS", "8"))  # quiet time before "✅ done"
+# One album = one batch. Telegram delivers an album as separate messages a few
+# milliseconds apart, so we wait just long enough to catch them all.
+BATCH_WAIT = float(os.environ.get("BATCH_WAIT_SECONDS", "1"))
 
 db = DB(DB_PATH)
 
@@ -261,10 +263,10 @@ def _cancel_timer(context, chat_id):
         j.schedule_removal()
 
 
-def _restart_timer(context, chat_id):
+def _restart_timer(context, chat_id, wait=None):
     _cancel_timer(context, chat_id)
     context.job_queue.run_once(
-        _batch_timer, BATCH_WAIT, chat_id=chat_id, user_id=chat_id, name=_timer_name(chat_id)
+        _batch_timer, BATCH_WAIT if wait is None else wait, chat_id=chat_id, user_id=chat_id, name=_timer_name(chat_id)
     )
 
 
@@ -323,7 +325,8 @@ async def batch_media(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if msg.caption and not d.get(text_key):
         d[text_key] = msg.caption
         d[text_key.replace("text", "entities")] = ents(msg.caption_entities)
-    _restart_timer(context, msg.chat_id)
+    # A single photo/video (not an album) is the whole batch: move on right away.
+    _restart_timer(context, msg.chat_id, None if msg.media_group_id else 0)
     return None
 
 
