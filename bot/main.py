@@ -53,7 +53,7 @@ DB_PATH = os.environ.get("DB_PATH", "/data/posts.db")
 CHECK_EVERY = int(os.environ.get("CHECK_EVERY_SECONDS", "20"))
 PREMIUM_MAX = 50  # safety cap per post
 CODE_START = int(os.environ.get("CODE_START", "101"))
-BATCH_WAIT = float(os.environ.get("BATCH_WAIT_SECONDS", "4"))  # quiet time before "✅ done"
+BATCH_WAIT = float(os.environ.get("BATCH_WAIT_SECONDS", "8"))  # quiet time before "✅ done"
 
 db = DB(DB_PATH)
 

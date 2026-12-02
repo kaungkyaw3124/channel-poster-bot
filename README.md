@@ -40,7 +40,7 @@ Keep `.env` private. Never paste the token in a chat.
    - `now`
 5. The bot shows you a preview of both channels. Tap **✅ Schedule**.
 
-The code goes at the end of the free post's text and in the premium album's caption. If a big upload is slow and the bot says ✅ too early, send `/done` yourself next time, or raise `BATCH_WAIT_SECONDS` in `.env`.
+The code goes at the end of the free post's text and in the premium album's caption. You never need to type `/done`: the bot waits 8 seconds after the last photo/video, then replies ✅. If your uploads have longer pauses between groups, raise `BATCH_WAIT_SECONDS` in `.env`.
 
 Bold, italic and links in your text are kept. A caption can be at most 1024 characters. If your text is longer, the bot posts it as a separate message right after the album.
 
