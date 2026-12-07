@@ -70,6 +70,21 @@ docker compose down           # stop it
 
 Your queue lives in `./data/posts.db`, so it survives restarts and updates.
 
+## Auto-deploy
+
+Every merge to `main` runs `.github/workflows/deploy.yml`, which logs in to the VPS over SSH and runs
+`cd ~/channel-poster-bot && git pull --ff-only && docker compose up -d --build`.
+It needs these repository secrets (Settings > Secrets and variables > Actions):
+
+| Secret | Value |
+| --- | --- |
+| `VPS_HOST` | the server's IP address |
+| `VPS_USER` | `administrator` |
+| `VPS_SSH_KEY` | the private deploy key (whole file, including the BEGIN/END lines) |
+| `VPS_PORT` | optional, only if SSH isn't on port 22 |
+
+You can also start a deploy by hand from the Actions tab (Deploy to VPS > Run workflow).
+
 ## Notes
 
 - The bot checks for due posts every 20 seconds, so a post can go out up to 20 seconds after its time.
