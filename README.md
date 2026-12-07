@@ -2,7 +2,7 @@
 
 A Telegram bot with two jobs: scheduled channel posts (below) and a [movie library](#movie-library) for members.
 
-A Telegram bot that you send photos, videos and text to. At the time you choose, it posts:
+**Posting:** you send the bot photos, videos and text. At the time you choose, it posts:
 
 - **Premium channel:** the premium lesson videos in albums of 10 (12 videos become 10 + 2). Everything in Premium is protected, so it can't be forwarded or saved.
 - **Ads channel:** the ad album (photos/videos + ad text), with a link to that premium post added at the end of the text.
