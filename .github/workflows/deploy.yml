@@ -37,8 +37,14 @@ jobs:
         run: |
           mkdir -p ~/.ssh
           chmod 700 ~/.ssh
-          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          # Strip Windows line endings and stray spaces at line ends, which
+          # break the key ("error in libcrypto") when it is pasted from a PC.
+          printf '%s\n' "$VPS_SSH_KEY" | tr -d '\r' | sed 's/[[:space:]]*$//' > ~/.ssh/deploy_key
           chmod 600 ~/.ssh/deploy_key
+          if ! ssh-keygen -y -f ~/.ssh/deploy_key > /dev/null; then
+            echo "::error::VPS_SSH_KEY is not a valid private key. On the VPS run 'cat ~/.ssh/github_deploy' and paste the whole output, from -----BEGIN to -----END, into the secret again."
+            exit 1
+          fi
 
       - name: Pull and rebuild on the VPS
         env:
