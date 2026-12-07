@@ -1,6 +1,8 @@
 # Channel posting bot
 
-A Telegram bot that you send photos, videos and text to. At the time you choose, it posts:
+A Telegram bot with two jobs: scheduled channel posts (below) and a [movie library](#movie-library) for members.
+
+**Posting:** you send the bot photos, videos and text. At the time you choose, it posts:
 
 - **Premium channel:** the premium lesson videos in albums of 10 (12 videos become 10 + 2). Everything in Premium is protected, so it can't be forwarded or saved.
 - **Ads channel:** the ad album (photos/videos + ad text), with a link to that premium post added at the end of the text.
@@ -60,6 +62,31 @@ If a post fails (for example the bot was removed as admin), the bot messages you
 
 `/cancel` stops whatever you're in the middle of.
 
+## Movie library
+
+The same bot is also a movie and series library for your members. Members send `/library` (or `/start`) and browse with buttons. Videos are sent protected, so they can't be forwarded or saved.
+
+**Who gets access.** By default, members of your Premium channel get everything. To use other channels, set `LIBRARY_ACCESS` in `.env`, for example `-1001111111111=all,-1002222222222=movies` (Premium unlocks everything, Basic unlocks movies only). The bot must be an admin in each of those channels so it can check who is a member. People who aren't members see a **Join** button and an **I joined** button.
+
+**Adding a movie**
+
+1. Send `/movie Inception (2010)`.
+2. Send the video (as a video or as a file). The bot replies **✅ saved** about 2 seconds later. If you send 2 videos, they become Part 1 and Part 2.
+
+**Adding a series**
+
+1. Send `/series Breaking Bad`. The bot starts at Season 1 (or the last season you uploaded).
+2. Send the episodes in order, as albums or one by one. The bot numbers them E1, E2, E3… and replies **✅ Season 1: E1–E10 saved**. Send more and they continue at E11.
+3. `/season 2` switches season. `/ep 5` makes the next video E5 (an existing E5 is replaced).
+
+If a caption or file name contains something like `S02E05`, the bot uses that season and episode number.
+
+Send `/movie …` or `/series …` again to move to the next title. You never need to type `/done`. `/cancel` when you're finished.
+
+**What members see:** 🎬 Movies (10 per page) → tap a movie → the video arrives. 📺 Series → show → season → episode buttons → the video arrives, with a **⏭ Next** button under it.
+
+**Deleting:** open `/library` yourself. As the owner you see 🗑 buttons on movies, seasons and series.
+
 ## Useful commands on the server
 
 ```bash
@@ -83,4 +110,5 @@ Your queue lives in `./data/posts.db`, so it survives restarts and updates.
 pip install -r requirements.txt
 python tests/test_bot.py      # time parsing, album splitting, retry without duplicates
 python tests/test_flow.py     # a full /new → schedule → post run against a fake Telegram
+python tests/test_library.py  # upload a movie and a series, browse as members, access checks
 ```

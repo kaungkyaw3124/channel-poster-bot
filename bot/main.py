@@ -15,7 +15,7 @@ import warnings
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from telegram import InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb, Update
+from telegram import BotCommand, BotCommandScopeChat, InlineKeyboardButton as Btn, InlineKeyboardMarkup as Kb, Update
 from telegram.constants import ParseMode
 from telegram.ext import (
     Application,
@@ -30,6 +30,7 @@ from telegram.ext import (
 )
 from telegram.warnings import PTBUserWarning
 
+import library
 import poster
 from db import DB
 
@@ -184,6 +185,8 @@ async def gate(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if OWNER_ID and user and user.id == OWNER_ID:
         return
+    if OWNER_ID and library.is_member_update(update):
+        return  # members may use /start, /library and the library buttons
     if not OWNER_ID and update.message and user:
         await update.message.reply_text(
             f"Your Telegram ID is {user.id}.\nPut it in .env as OWNER_ID=... and restart the bot."
@@ -197,13 +200,19 @@ HELP = (
     "<b>Channel posting bot</b>\n\n"
     "/new – create a scheduled post (/new 205 to pick the code)\n"
     "/list – see, edit or cancel queued posts\n"
-    "/check – check the bot can post in both channels\n"
+    "/check – check the bot can post in both channels\n\n"
+    "<b>Library</b>\n"
+    "/movie Inception (2010) – then send the movie video\n"
+    "/series Breaking Bad – then send the episodes (/season 2, /ep 5)\n"
+    "/library – browse it like a member does (delete from there)\n\n"
     "/cancel – stop what you're doing\n\n"
     "Forward any message from a channel to me and I'll tell you its ID."
 )
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not library.is_owner(update.effective_user.id):
+        return await library.cmd_library(update, context)
     await update.message.reply_html(HELP)
 
 
@@ -239,6 +248,7 @@ async def cmd_new(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not ADS_CHANNEL or not PREMIUM_CHANNEL:
         await update.message.reply_text("Set ADS_CHANNEL_ID and PREMIUM_CHANNEL_ID in .env first. Forward a channel message to me to get its ID.")
         return END
+    library.cancel_upload(context, update.message.chat_id)
     code = " ".join(context.args).strip()[:20] if context.args else str(db.next_code(CODE_START))
     d = new_draft()
     d["code"] = code
@@ -559,6 +569,7 @@ async def skip_premium(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cmd_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     _cancel_timer(context, update.message.chat_id)
+    library.cancel_upload(context, update.message.chat_id)
     for k in ("draft", "edit", "post_at", "phase"):
         context.user_data.pop(k, None)
     await update.message.reply_text("Stopped. Nothing was changed.")
@@ -672,6 +683,24 @@ async def tick(context: ContextTypes.DEFAULT_TYPE):
 
 # ---------- wiring ----------
 
+async def post_init(app: Application):
+    """Command menus: members see /library, the owner sees everything."""
+    try:
+        await app.bot.set_my_commands([BotCommand("library", "Browse movies & series")])
+        if OWNER_ID:
+            await app.bot.set_my_commands([
+                BotCommand("new", "Create a scheduled post"),
+                BotCommand("list", "Queued posts"),
+                BotCommand("movie", "Add a movie: /movie Name"),
+                BotCommand("series", "Add episodes: /series Name"),
+                BotCommand("library", "Browse the library"),
+                BotCommand("check", "Check channel access"),
+                BotCommand("cancel", "Stop what you're doing"),
+            ], scope=BotCommandScopeChat(OWNER_ID))
+    except Exception:
+        log.exception("Could not set the command menu")
+
+
 def build_app(builder=None) -> Application:
     app = (builder or Application.builder().token(BOT_TOKEN)).build()
     app.add_handler(TypeHandler(Update, gate), group=-1)
@@ -682,6 +711,7 @@ def build_app(builder=None) -> Application:
         entry_points=[
             CommandHandler("new", cmd_new),
             CallbackQueryHandler(edit_entry, pattern=r"^e:\d+:\w+$"),
+            *library.entry_points(),
         ],
         states={
             COLLECT: [
@@ -715,6 +745,7 @@ def build_app(builder=None) -> Application:
             CODE: [MessageHandler(text, set_code)],
             TIME: [MessageHandler(text, set_time)],
             CONFIRM: [CallbackQueryHandler(confirm_cb, pattern=r"^c:")],
+            **library.states(),
         },
         fallbacks=[CommandHandler("cancel", cmd_cancel), CommandHandler("new", cmd_new)],
         allow_reentry=True,
@@ -724,6 +755,8 @@ def build_app(builder=None) -> Application:
     app.add_handler(CommandHandler(["start", "help"], cmd_start))
     app.add_handler(CommandHandler("list", cmd_list))
     app.add_handler(CommandHandler("check", cmd_check))
+    for h in library.handlers():
+        app.add_handler(h)
     app.add_handler(CommandHandler("cancel", cmd_cancel))
     app.add_handler(CallbackQueryHandler(list_cb, pattern=r"^(l|v|p|n|x|xy)(:\d+)?$"))
     app.add_handler(MessageHandler(filters.FORWARDED, forwarded))
@@ -735,4 +768,4 @@ def build_app(builder=None) -> Application:
 if __name__ == "__main__":
     if not OWNER_ID:
         log.warning("OWNER_ID is not set. Send /start to the bot to learn your ID.")
-    build_app().run_polling(allowed_updates=Update.ALL_TYPES)
+    build_app(Application.builder().token(BOT_TOKEN).post_init(post_init)).run_polling(allowed_updates=Update.ALL_TYPES)
