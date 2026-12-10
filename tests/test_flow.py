@@ -123,6 +123,28 @@ async def run():
     print("no-premium post caption:", repr(photos[0]["caption"]))
     assert photos[0]["chat_id"] == -1001 and photos[0]["caption"] == "Promo text\n\nCode 300"
     assert main.db.get(p2["id"])["status"] == "posted"
+    # 20 premium videos sent as two albums of 10
+    calls.clear()
+    await feed(text("/new 400")); sent()
+    for i in range(2): await feed(photo(70 + i, g="F"))
+    await asyncio.sleep(1.6); assert "Free post done" in sent()[-1][2]
+    for i in range(10): await feed(video(100 + i, g="G"))
+    await asyncio.sleep(1.6)
+    s = sent(); print("after 10:", s[-1][2]); assert "Send the second album" in s[-1][2]
+    for i in range(10): await feed(video(200 + i, g="H"))
+    await asyncio.sleep(1.6)
+    s = sent(); print("after 20:", s[-1][2].splitlines()[0]); assert "20 videos (2 albums)" in s[-1][2]
+    await feed(text("now")); await feed(cb("c:ok")); calls.clear()
+    await asyncio.sleep(3)
+    c = caps(); print("20-video captions:", c)
+    assert c[0] == (-1002, "Code 400") and c[1] == (-1002, "Code 400") and c[2][0] == -1001
+    # exactly 10 premium videos: tap "That's all" instead of waiting
+    await feed(text("/new 401")); await feed(photo(80)); await asyncio.sleep(1.6)
+    for i in range(10): await feed(video(300 + i, g="I"))
+    await asyncio.sleep(1.6); sent()
+    await feed(cb("b:done")); s = sent()
+    print("button:", s[-1][2].splitlines()[0]); assert "10 videos (1 album)" in s[-1][2]
+    await feed(text("/cancel")); sent()
     await app.stop(); await app.shutdown()
     print("FLOW OK")
 
